@@ -71,9 +71,9 @@
             <img :src="photo.url" alt="服务照片" @click="preview(photo.url)" />
             <button class="remove" @click="removePhoto(index)">×</button>
           </div>
-          <label v-if="canAddPhoto" class="photo-add">
-            +<input type="file" accept="image/*" capture="environment" @change="chooseImage" />
-          </label>
+          <button v-if="canAddPhoto" type="button" class="photo-add" :disabled="uploading" @click="chooseImage">
+            {{ uploading ? '上传中' : '+' }}
+          </button>
         </div>
         <div class="helper">照片仅用于服务留痕，不会对外公开。</div>
       </section>
@@ -138,12 +138,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { get, post, upload } from '../api/http'
 import { chatStream, type ChatMessage } from '../api/agent'
 import { dateTime, statusInfo } from '../api/format'
 import { showToast } from '../stores/toast'
+import { openImagePreview } from '../stores/imagePreview'
 
 const route = useRoute()
 const router = useRouter()
@@ -152,6 +153,7 @@ const order = ref<any>(null)
 const loading = ref(true)
 const content = ref('')
 const photos = ref<{ path: string; url: string }[]>([])
+const uploading = ref(false)
 const submitting = ref(false)
 // AI 只是可选辅助：开关关闭、额度用尽或服务异常时，手工填写必须照常可用
 const agentEnabled = ref(false)
@@ -208,26 +210,57 @@ async function acceptAndStart() {
   }
 }
 
-async function chooseImage(event: Event) {
-  const input = event.target as HTMLInputElement
-  const files = Array.from(input.files || []).slice(0, 3 - photos.value.length)
-  input.value = ''
-  for (const file of files) {
+// 每次选图都新建一个 file input：
+// iOS Safari / 微信内置浏览器复用同一个 input（尤其包在 label 里、display:none 时）
+// 第二次点击常常不再弹选择器，表现就是「只能传一张」。新建节点可以绕开这个限制。
+// 不用 display:none：部分 iOS 版本会忽略对隐藏 input 的点击，改为透明覆盖层。
+let pendingFileInput: HTMLInputElement | null = null
+
+function chooseImage() {
+  if (uploading.value || !canAddPhoto.value) return
+  pendingFileInput?.remove()
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = 'image/*'
+  input.capture = 'environment'
+  input.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;'
+  pendingFileInput = input
+
+  input.addEventListener('change', async () => {
+    const files = Array.from(input.files || []).slice(0, 3 - photos.value.length)
+    input.remove()
+    if (pendingFileInput === input) pendingFileInput = null
+    if (!files.length) return
+    uploading.value = true
     try {
-      const data = await upload(file)
-      photos.value.push({ path: data.url, url: data.url })
-    } catch (e: any) {
-      showToast(e.message || '上传失败')
+      for (const file of files) {
+        try {
+          const data = await upload(file)
+          photos.value.push({ path: data.url, url: data.url })
+        } catch (e: any) {
+          showToast(e.message || '上传失败')
+        }
+      }
+    } finally {
+      uploading.value = false
     }
-  }
+  })
+
+  document.body.appendChild(input)
+  input.click()
 }
+
+onBeforeUnmount(() => {
+  pendingFileInput?.remove()
+  pendingFileInput = null
+})
 
 function removePhoto(index: number) {
   photos.value.splice(index, 1)
 }
 
 function preview(url: string) {
-  window.open(url, '_blank')
+  openImagePreview(url)
 }
 
 async function submit() {
@@ -406,8 +439,8 @@ async function sendChat() {
 .photo-grid img { width: 88px; height: 88px; object-fit: cover; border-radius: 14px; }
 .photo-item { position: relative; }
 .remove { position: absolute; top: -7px; right: -7px; width: 22px; height: 22px; border: none; border-radius: 50%; background: rgba(26,36,32,.75); color: #fff; font-size: 14px; }
-.photo-add { width: 88px; height: 88px; display: grid; place-items: center; border-radius: 14px; background: #F5F4F0; color: var(--muted); font-size: 26px; }
-.photo-add input { display: none; }
+.photo-add { width: 88px; height: 88px; display: grid; place-items: center; padding: 0; border: none; border-radius: 14px; background: #F5F4F0; color: var(--muted); font-size: 26px; }
+.photo-add:disabled { opacity: .6; font-size: 12px; }
 .record { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .record:last-child { border-bottom: none; }
 .record-time { font-size: 10px; color: var(--muted); }

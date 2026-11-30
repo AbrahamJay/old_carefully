@@ -16,6 +16,7 @@
     <transition name="toast">
       <div v-if="toast.visible" class="toast">{{ toast.text }}</div>
     </transition>
+    <ImagePreview />
   </div>
 </template>
 
@@ -24,6 +25,7 @@ import { computed } from 'vue'
 import { auth } from './stores/auth'
 import { useRoute } from 'vue-router'
 import { toast } from './stores/toast'
+import ImagePreview from './components/ImagePreview.vue'
 import homeIcon from './assets/tabbar/home.png'
 import homeActive from './assets/tabbar/home-active.png'
 import orderIcon from './assets/tabbar/orders.png'

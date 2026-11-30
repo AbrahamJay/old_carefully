@@ -60,7 +60,7 @@
           </div>
           <p>{{ record.content }}</p>
           <div v-if="record.photos?.length" class="photo-grid">
-            <img v-for="photo in record.photos" :key="photo" :src="photo" alt="服务照片" @click="preview(photo, record.photos)" />
+            <img v-for="photo in record.photos" :key="photo" :src="photo" alt="服务照片" @click="preview(photo)" />
           </div>
         </div>
       </section>
@@ -105,6 +105,7 @@ import { get, post } from '../api/http'
 import { SERVICE_PHONE } from '../constants'
 import { dateTime, displayStatus, money, payAction, PAY } from '../api/format'
 import { showToast } from '../stores/toast'
+import { openImagePreview } from '../stores/imagePreview'
 
 const route = useRoute()
 const router = useRouter()
@@ -228,8 +229,8 @@ async function submitReview() {
   }
 }
 
-function preview(current: string, list: string[]) {
-  window.open(current, '_blank')
+function preview(current: string) {
+  openImagePreview(current)
 }
 
 onMounted(load)

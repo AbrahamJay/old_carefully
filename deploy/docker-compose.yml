@@ -59,7 +59,7 @@ services:
       # 构建上下文是仓库根目录：deploy/Dockerfile.api 需要读到 apps/api 源码
       context: ..
       dockerfile: deploy/Dockerfile.api
-    image: socialoldcare/api:0.2.0
+    image: socialoldcare/api:0.3.0
     container_name: socialoldcare-api
     restart: unless-stopped
     env_file:
@@ -89,7 +89,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.api
-    image: socialoldcare/api:0.2.0
+    image: socialoldcare/api:0.3.0
     container_name: socialoldcare-worker
     restart: unless-stopped
     env_file:
@@ -111,7 +111,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.admin
-    image: socialoldcare/admin:0.2.0
+    image: socialoldcare/admin:0.3.0
     container_name: socialoldcare-admin
     restart: unless-stopped
     expose:
@@ -123,7 +123,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.h5
-    image: socialoldcare/h5:0.2.0
+    image: socialoldcare/h5:0.3.0
     container_name: socialoldcare-h5
     restart: unless-stopped
     expose:

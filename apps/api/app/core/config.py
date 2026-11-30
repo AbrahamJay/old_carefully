@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     # --- 应用 ---
     app_name: str = "社区养老服务管家 API"
     app_env: Literal["dev", "staging", "prod"] = "dev"
-    app_version: str = "0.2.0"
+    app_version: str = "0.3.0"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     # --- 数据库 ---

@@ -1,6 +1,6 @@
 [project]
 name = "socialoldcare-api"
-version = "0.2.0"
+version = "0.3.0"
 description = "社区养老服务管家 API（模块化单体）"
 requires-python = ">=3.11"
 dependencies = [

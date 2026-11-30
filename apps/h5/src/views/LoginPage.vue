@@ -55,21 +55,20 @@ import { useRouter } from 'vue-router'
 import { login } from '../api/http'
 import { setLogin } from '../stores/auth'
 import { showToast } from '../stores/toast'
-import { DEFAULT_CUSTOMER_PHONE, DEFAULT_PASSWORD, DEFAULT_STAFF_PHONE } from '../constants'
 
 const router = useRouter()
 type LoginRole = 'customer' | 'staff'
 
-const phone = ref(DEFAULT_CUSTOMER_PHONE)
+const phone = ref('')
 const role = ref<LoginRole>('customer')
-const password = ref(DEFAULT_PASSWORD)
+const password = ref('')
 const loading = ref(false)
 const error = ref('')
 
 function selectRole(nextRole: LoginRole) {
   role.value = nextRole
-  phone.value = nextRole === 'staff' ? DEFAULT_STAFF_PHONE : DEFAULT_CUSTOMER_PHONE
-  password.value = DEFAULT_PASSWORD
+  phone.value = ''
+  password.value = ''
   error.value = ''
 }
 

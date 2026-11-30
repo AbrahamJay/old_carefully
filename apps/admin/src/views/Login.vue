@@ -34,7 +34,6 @@
           </el-button>
         </el-form>
 
-        <p class="demo">演示账号：13900000000 / Admin123!</p>
       </div>
     </div>
   </div>
@@ -47,8 +46,8 @@ import { ElMessage } from 'element-plus'
 import { login } from '../api'
 
 const router = useRouter()
-const username = ref('13900000000')
-const password = ref('Admin123!')
+const username = ref('')
+const password = ref('')
 const loading = ref(false)
 
 async function submit() {
@@ -178,7 +177,6 @@ h2 { margin: 10px 0 0; font-size: 28px; line-height: 1.3; color: #1A2420; }
 .sub { margin: 8px 0 10px; color: #8C9690; font-size: 13px; line-height: 1.7; }
 .role-hint { margin: 0 0 22px; color: #C25E0A; font-size: 12px; line-height: 1.6; background: #FFF3DF; padding: 8px 12px; border-radius: 10px; }
 .submit { width: 100%; margin-top: 6px; height: 46px; border-radius: 14px; }
-.demo { text-align: center; color: #A0A8A3; font-size: 12px; margin-top: 20px; }
 @media (max-width: 860px) {
   .login-page { grid-template-columns: 1fr; }
   .login-visual { display: none; }

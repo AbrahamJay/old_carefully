@@ -8,6 +8,20 @@
 用户输入与老人健康信息一律不落库。
 """
 
+# ============================================================================
+# 【文档 §3 留痕 / §5 ②】—— agent_actions 的唯一写入点
+#
+# 两条纪律：
+#   1. 独立短事务：业务失败（超时 / 5xx / 回滚）也要留下记录，
+#      否则「AI 可用率」会被系统性高估。
+#   2. 只存摘要：订单号、模型、耗时、token、输入 SHA-256；
+#      问题原文与健康信息不落库。
+#
+# 写两类行：
+#   AgentAuditCallback → 每次模型调用一行，step 递增（0,1,2…）
+#   service._write_summary → 每次请求一行汇总，固定 step=90（额度与缓存都数它）
+# ============================================================================
+
 from __future__ import annotations
 
 import hashlib
@@ -29,6 +43,8 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# 写一行审计。用独立 SessionLocal 短事务：业务事务回滚时审计依然成立。
+# 任何异常只打日志、绝不抛回业务流程 —— 审计是旁路，不是主链路。
 def write_agent_step(
     *,
     trace_id: str,
@@ -70,6 +86,9 @@ def write_agent_step(
         logger.warning("写入 agent_actions 失败：%s", exc)
 
 
+# LangChain 回调：模型调用开始 / 结束 / 异常各落一行，step 从 0 递增。
+# 它写的是「模型调用行」；请求级汇总行（固定 step=90）由 service._write_summary 写。
+# 所以一次请求在 agent_actions 里通常是 1 行调用 + 1 行汇总。
 class AgentAuditCallback(BaseCallbackHandler):
     """LangChain 回调：模型调用开始/结束/异常各对应一条审计。
 

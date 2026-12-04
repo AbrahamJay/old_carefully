@@ -31,6 +31,13 @@ def build_prep_brief_graph(
     callback,
     order_id: int,
 ):
+    # 【§4.2 图结构】
+    #   START → load ─┬─(有健康档案)→ brief → parse → END
+    #                 └─(档案为空)──→ empty → END
+    #   load  取事实（已派单 / 服务中才允许），并判断档案是否为空
+    #   empty 档案为空直接短路：没有信息可提示，不花这次 token
+    #   brief 唯一的模型调用，max_tokens 单独设小（默认 300）
+    #   parse 输出校验：2-5 条、每条 ≤30 字、剔除医疗建议
     def load(state: PrepState) -> PrepState:
         facts = tools.order_facts(order_id, for_record=False)
         return {
@@ -43,7 +50,8 @@ def build_prep_brief_graph(
 
     def brief(state: PrepState) -> PrepState:
         messages = prompts.prep_brief_messages(state["facts"])
-        # 提示条数很少，单独的 token 上限避免按记录草稿的额度付费
+        # ⑤ 模型层：唯一一次真实调用；提示条数很少，token 上限单独设小，
+        # 避免按记录草稿的额度付费
         response = model.invoke(
             messages,
             max_tokens=settings.agent_prep_max_tokens,

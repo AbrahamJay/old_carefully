@@ -33,10 +33,17 @@ def build_task_explain_graph(
 ):
     """构造并编译图；``facts`` 由服务层从任务详情组装并脱敏。"""
 
+    # 【§4.4 图结构】线性三节点：
+    #   START → load → explain → parse → END
+    #   load    事实来自扫描规则已写好的 admin_tasks.detail，不重新查订单
+    #           （规则已经算过阈值与耗时，模型再算一遍只会引入第二套口径）
+    #   explain 把「卡在哪一步、超时多久、还剩多少钱」翻成人话
+    #   parse   动作必须在白名单内（policies.ALLOWED_TASK_ACTIONS），数字要能溯源
     def load(state: TaskExplainState) -> TaskExplainState:
         return {"facts": facts}
 
     def explain(state: TaskExplainState) -> TaskExplainState:
+        # 模型层：事实来自扫描规则已写好的 detail，这里只翻成人话 + 白名单动作
         messages = prompts.task_explain_messages(state["facts"])
         response = model.invoke(
             messages,

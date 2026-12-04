@@ -10,6 +10,18 @@
 的命名不一致、JSON 模式只支持 ``json_object``，这些都收敛在这里。
 """
 
+# ============================================================================
+# 【文档 §3 ⑤ 模型层】—— 全模块唯一碰 HTTP 的地方
+#
+# 只做两件事，别的都不做：
+#   1. 协议翻译：LangChain 消息 ↔ OpenAI /chat/completions（含流式 SSE）
+#   2. 故障翻译：429 → AgentRateLimitedError；5xx / 超时 → AgentUnavailableError
+#      这样上层只认领域错误，不需要理解 HTTP 状态码。
+#
+# MockChatModel 是无密钥也能跑通全链路的替身：测试、评测、本地开发都用它。
+# 换模型 / 换网关只动这个文件，业务代码永远只见到 ``model.invoke(messages)``。
+# ============================================================================
+
 from __future__ import annotations
 
 import json
@@ -124,6 +136,10 @@ class CommunityChatModel(BaseChatModel):
             "Content-Type": "application/json",
         }
 
+    # 组装 OpenAI 兼容请求体。三个易错点都收敛在这里：
+    #   json_mode → response_format=json_object（对话场景要显式关掉）
+    #   thinking  → 混合思考模型必须 disable，否则推理段吃满 max_tokens、长用例被截断
+    #   stream    → stream_options.include_usage，不加就拿不到 token 数，成本统计会失真
     def _payload(
         self,
         messages: list[BaseMessage],
@@ -184,6 +200,8 @@ class CommunityChatModel(BaseChatModel):
         usage = data.get("usage") or {}
         return int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
 
+    # 非流式调用：超时/连接错误 → AgentUnavailableError，429 → 限流，content_filter → 内容拦截。
+    # llm_output 里带 tokens 与耗时；audit.py 的 callback 就是从这里取数写 agent_actions。
     # ------------------------------------------------------------ 非流式
     def _generate(
         self,
@@ -240,6 +258,8 @@ class CommunityChatModel(BaseChatModel):
         )
 
     # ------------------------------------------------------------ 流式
+    # 流式调用：逐行解析 SSE，只取 delta.content；收到 [DONE] 结束。
+    # 每个 chunk 同时触发 run_manager.on_llm_new_token，LangChain 回调照常工作。
     def _stream(
         self,
         messages: list[BaseMessage],
@@ -349,6 +369,8 @@ class MockChatModel(BaseChatModel):
 
 
 @lru_cache
+# 按配置构造模型单例（lru_cache）：provider=mock 或没配 base_url 时用 MockChatModel，
+# 保证单元测试、评测与本地开发都不需要真实密钥。
 def build_chat_model() -> BaseChatModel:
     """按配置构造模型单例；配置错误时提前抛错，不在请求路径上才发现。"""
     if settings.llm_provider == "mock" or not settings.llm_base_url:

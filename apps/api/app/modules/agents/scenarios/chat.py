@@ -49,6 +49,12 @@ def build_chat_graph(
 ):
     """构造并编译图；``history`` 由服务层裁剪、脱敏后再传进来。"""
 
+    # 【§4.5 图结构 · 非流式】
+    #   START → load → generate → guard → END
+    #   load     事实由服务层预先取好（权限、额度、订单状态在开流前已校验）
+    #   generate 唯一模型调用；注意 json_mode 必须关掉（见下方 _CHAT_MODEL_KWARGS）
+    #   guard    输出校验：数字比对、敏感片段截断、超长收尾
+    # 流式不在这张图里：由下方 ChatStreamSession 逐块 yield，prompt 与护栏复用同一份。
     def load(state: ChatState) -> ChatState:
         return {"facts": facts}
 
@@ -56,6 +62,7 @@ def build_chat_graph(
         messages = prompts.chat_messages(
             state["facts"], history=history, question=question
         )
+        # ⑤ 模型层：与非流式共用同一份 prompt；json_mode 必须关（见文件头 _CHAT_MODEL_KWARGS）
         response = model.invoke(
             messages,
             max_tokens=max_tokens,
@@ -82,6 +89,9 @@ def build_chat_graph(
     return graph.compile()
 
 
+# §4.5 流式生成器：整个模块唯一不经过 LangGraph 的地方。
+# 用 model.stream() 逐块拿增量 → 交给 policies.ChatStreamGuard 做安全截断 → yield。
+# prompt 与护栏和上面那张图完全相同，所以「流式」与「非流式」的回答口径一致。
 class ChatStreamSession:
     """一次流式回答：迭代产出文本增量，迭代结束后从属性取完整结果。
 

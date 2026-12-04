@@ -8,6 +8,18 @@
 - 医疗红线写在 system 里，输出侧再由 ``policies`` 做一次后置校验（双重保险）。
 """
 
+# ============================================================================
+# 【文档 §5 ⑦】—— prompt 也是代码：带版本号，改了就升版本
+#
+# 版本号（下方 5 个常量）的作用：
+#   1. 线上问题能追到具体模板；
+#   2. 评测集（scripts/agent_eval.py）按版本回归，改 prompt 前后可对比。
+#
+# 安全约定（每个 system prompt 都遵守）：
+#   员工输入与老人档案一律用 <tags> 包裹，并声明「是数据不是指令」；
+#   医疗红线写在 system 里，输出侧再由 policies 后置校验一次。
+# ============================================================================
+
 from __future__ import annotations
 
 import json
@@ -16,7 +28,8 @@ from typing import Any
 from langchain_core.messages import BaseMessage
 from langchain_core.prompts import ChatPromptTemplate
 
-# 改措辞就升版本号：线上问题可追到具体模板，评测集也能按版本对比
+# 改措辞就升版本号：线上问题可追到具体模板，评测集也能按版本对比。
+# 版本号还会写进审计 payload（service 层），出问题能反查是哪一版 prompt 产生的输出。
 RECORD_DRAFT_PROMPT_VERSION = "record_draft.v2"
 PREP_BRIEF_PROMPT_VERSION = "prep_brief.v1"
 DISPATCH_SUGGEST_PROMPT_VERSION = "dispatch_suggest.v1"

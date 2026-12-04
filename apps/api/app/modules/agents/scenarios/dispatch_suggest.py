@@ -38,6 +38,13 @@ def build_dispatch_suggest_graph(
     这样「能否复用上次结果」与「本次生成」用的是同一份事实。
     """
 
+    # 【§4.3 图结构】
+    #   START → load ─┬─(无候选)→ empty → END
+    #                 └─(有候选)→ explain → parse → END
+    #   load    事实已由 service 层算好（规则候选 + 数据缺口），图内不查库
+    #   empty   无候选时不调模型：没有事实可讲，问模型只会换来一段编造
+    #   explain 模型只负责「为什么推荐他 / 风险 / 备选」，不能自己挑人
+    #   parse   校验 staff_id 必在候选内、数字可溯源、data_gaps 原样保留
     def load(state: DispatchState) -> DispatchState:
         return {"facts": facts, "has_candidates": bool(facts.get("candidates"))}
 
@@ -45,6 +52,7 @@ def build_dispatch_suggest_graph(
         return {"result": {}, "warnings": []}
 
     def explain(state: DispatchState) -> DispatchState:
+        # ⑥ 模型层：事实（候选/分数/理由/缺口）已经由规则算好，这里只让它讲人话
         messages = prompts.dispatch_suggest_messages(state["facts"])
         response = model.invoke(
             messages,

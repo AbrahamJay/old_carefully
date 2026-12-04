@@ -12,6 +12,23 @@
 它使用独立额度与独立审计口径（只记字数与意图，不存问题与回答原文）。
 """
 
+# ============================================================================
+# 【文档 §3 ② 护栏层】—— 图「外面」的那一层，图里任何节点都绕不过去
+#
+# 一个请求经过本文件的顺序（注释里出现的 ①②③ 就是这个编号）：
+#   ① 开关：agent_enabled=false → 503，连工具都不构造
+#   ② 额度：按「当天有模型调用的不同 trace_id」计数，超了 → 429
+#   ③ 事实：AgentTools 取数（只读 + 权限 + 脱敏），再交给 ④
+#   ④ 编排：AgentRuntime 跑图（③ 层，见 scenarios/*）
+#   ⑤ 留痕：成功与失败都写一条汇总行（step=90）到 agent_actions
+#   ⑥ 输出：草稿/解释返回前端；对话走 SSE 逐帧
+#
+# 三套额度互不挤占（配置见 core/config.py）：
+#   员工写记录 50/天（record-draft + prep-brief）
+#   管理端解释 100/天（dispatch-suggest + task-explain）
+#   员工对话   40/天（chat）
+# ============================================================================
+
 from __future__ import annotations
 
 import json
@@ -52,15 +69,20 @@ from .schemas import (
 )
 from .tools import AgentTools
 
-# 汇总行固定排在所有节点之后，同时作为「非模型调用」的标记
+# 汇总行固定排在所有节点之后，同时作为「非模型调用」的标记。
+# 额度计数与缓存命中都只认 step=90 这一行；模型调用行由 audit.py 写，step 从 0 递增。
 SUMMARY_STEP = 90
 
-# 额度按场景分组：员工写记录与对话互不挤占，管理员解释单独一套
+# 额度按场景分组：员工写记录与对话互不挤占，管理员解释单独一套。
+# 对应三套额度 50 / 100 / 40（见 core/config.py），一组用尽不影响另外两组。
 _STAFF_WRITE_SCENARIOS = (str(AgentScenario.RECORD_DRAFT), str(AgentScenario.PREP_BRIEF))
 _ADMIN_SCENARIOS = (str(AgentScenario.DISPATCH_SUGGEST), str(AgentScenario.TASK_EXPLAIN))
 _CHAT_SCENARIOS = (str(AgentScenario.CHAT),)
 
 
+# §4.5 SSE 单帧：只发 data 行，前端按 payload.type 分派（meta / delta / done / error）。
+# 不用 event: 行——浏览器 EventSource 不支持 POST，前端本来就是自己解析流，
+# 多一层事件名只是多一个可能写错的地方。
 def _sse(payload: dict[str, Any]) -> str:
     """SSE 单帧：只发 data 行，前端按其中的 ``type`` 字段分派。
 
@@ -70,6 +92,8 @@ def _sse(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+# §4.5 开流前的「前置结果」：额度、权限、事实、意图、短路答案全部算完，才允许开流。
+# 一旦开始推流，状态码已经发出去了，429/503 只能靠 error 帧收尾，前端体验会差很多。
 @dataclass(frozen=True)
 class ChatPlan:
     """一次对话请求的前置结果：额度、权限、事实、意图都已确定，只差生成。
@@ -97,7 +121,9 @@ class AgentService:
         self._orders = orders
         self._runtime = AgentRuntime()
 
-    # ------------------------------------------------------------- 状态与护栏
+    # -------------------------------------------------------------------- ①②
+    # 护栏第一层：状态与额度，前端据此显隐入口、显示剩余次数。
+    # 额度分三套：管理员看管理端上限，员工看写记录额度，对话单独一套。
     def status(self, user: User) -> AgentStatusOut:
         limit = settings.agent_daily_limit_per_user
         admin_limit = settings.agent_admin_daily_limit_per_user
@@ -136,6 +162,8 @@ class AgentService:
             chat_remaining=max(0, chat_limit - chat_used),
         )
 
+    # 额度计数口径：按 distinct trace_id 数 —— 一次请求命中多个图节点也只算 1 次。
+    # scenarios 传 None 表示不分场景；传元组则只统计这几组场景。
     def _used_today(
         self, user_id: int, scenarios: tuple[str, ...] | None = None
     ) -> int:
@@ -153,6 +181,8 @@ class AgentService:
             stmt = stmt.where(AgentAction.scenario.in_(scenarios))
         return int(self._db.scalar(stmt) or 0)
 
+    # ①② 的公共出口：开关关闭 → 503（AgentUnavailableError）；
+    # 额度用尽 → 429（AgentRateLimitedError）。放在图外面，新增场景不可能绕过。
     def _ensure_available(
         self,
         user: User,
@@ -171,7 +201,10 @@ class AgentService:
         if self._used_today(user.id, scenarios) >= effective:
             raise AgentRateLimitedError()
 
-    # ----------------------------------------------------------------- 场景
+    # ================================================================== §4.1
+    # 记录润色：一次请求的 6 步
+    #   ① 护栏（开关 + 写记录额度）  ② 建审计回调  ③ 工具取事实（已脱敏）
+    #   ④ 进图（load → redline|draft → parse）  ⑤ 写汇总行  ⑥ 返回草稿
     def record_draft(self, user: User, order_id: int, rough_notes: str, photo_count: int):
         self._ensure_available(user, scenarios=_STAFF_WRITE_SCENARIOS)
         trace_id = uuid.uuid4().hex
@@ -186,9 +219,11 @@ class AgentService:
                 "prompt_version": prompts.RECORD_DRAFT_PROMPT_VERSION,
             },
         )
+        # ③ 事实层：按「当前操作人」构造，权限校验与脱敏都在 tools 内部完成
         tools = AgentTools(self._orders, user)
         started = time.perf_counter()
         try:
+            # ④ 进图：图只产出文本，不写 service_records
             result = self._runtime.record_draft(
                 tools=tools,
                 callback=callback,
@@ -215,6 +250,7 @@ class AgentService:
                 "prep_items": len(result.prep_brief),
             },
         )
+        # ⑥ 返回草稿：前端只回填 textarea，员工点提交才走 POST /orders/{id}/records
         return RecordDraftOut(
             content=result.content,
             prep_brief=result.prep_brief,
@@ -223,6 +259,9 @@ class AgentService:
             latency_ms=result.latency_ms,
         )
 
+    # ================================================================== §4.2
+    # 服务前提示：与记录润色共用「员工写记录」额度；事实只在已派单/服务中可取。
+    # 档案为空时图走 empty 节点，不产生模型调用。
     def prep_brief(self, user: User, order_id: int) -> PrepBriefOut:
         self._ensure_available(user, scenarios=_STAFF_WRITE_SCENARIOS)
         trace_id = uuid.uuid4().hex
@@ -265,7 +304,12 @@ class AgentService:
             latency_ms=result.latency_ms,
         )
 
-    # ------------------------------------------------------ 管理端解释场景
+    # ------------------------------------------------------------------ §4.3
+    # 派单建议：7 步
+    #   ① 额度（管理端 100/天）  ② 工具取事实  ③ 事实指纹  ④ 查 600s 缓存
+    #   ⑤ 无候选 → 直接用规则文案，不调模型
+    #   ⑥ 有候选 → 进图，模型只写「为什么推荐他 / 风险 / 备选」
+    #   ⑦ 护栏拒绝 → 整单回退规则文案（前端永远有内容可看）
     def dispatch_suggest(
         self, user: User, order_id: int, *, force_refresh: bool = False
     ) -> DispatchSuggestOut:
@@ -285,6 +329,7 @@ class AgentService:
         scenario = str(AgentScenario.DISPATCH_SUGGEST)
         thread_id = f"{scenario}:{order_id}"
 
+        # ④ 缓存：同订单 + 同事实指纹 + 600s TTL 内直接复用，不重复付费
         cached = None if force_refresh else self._cached(thread_id, digest, scenario=scenario)
         if cached is not None:
             return self._dispatch_out(
@@ -298,6 +343,8 @@ class AgentService:
                 facts_hash=digest,
             )
 
+        # ⑤ 无候选：没有事实可解释，不调模型（否则只会换来一段编造）。
+        #    仍写一条汇总行，便于统计「无候选」占比。
         rule = self._dispatch_rule_result(facts)
         if not facts.get("candidates"):
             # 无候选：不产生模型调用，只留汇总行，便于统计「无候选」占比
@@ -350,6 +397,8 @@ class AgentService:
             )
             raise
 
+        # ⑦ 护栏回退：staff_id 不在候选内 / 结构不合法时，整单换回规则文案。
+        #    这次调用钱已经花了，但不能把半成品给前端，更不能让 AI 卡住派单。
         if result.result.get("staff_id") is None:
             # 护栏拒绝了模型输出：本次调用已花钱，但不把半成品给前端
             source = "rule"
@@ -389,6 +438,9 @@ class AgentService:
             facts_hash=digest,
         )
 
+    # ------------------------------------------------------------------ §4.4
+    # 异常解释：事实来自扫描规则已写好的 admin_tasks.detail，模型只翻成人话。
+    # 与派单建议共用「管理端解释」额度，共用 600s 缓存与回退策略。
     def task_explain(
         self, user: User, task_id: int, *, force_refresh: bool = False
     ) -> TaskExplainOut:
@@ -420,6 +472,7 @@ class AgentService:
                 facts_hash=digest,
             )
 
+        # 只有 open / snoozed 才值得解释；其余状态直接返回规则文案，省一次调用。
         if task.status not in ("open", "snoozed"):
             trace_id = uuid.uuid4().hex
             self._write_summary(
@@ -513,6 +566,8 @@ class AgentService:
         )
 
     # ------------------------------------------------------------- 解释辅助
+    # §4.3 / §4.4 的缓存实现：只认「同场景 + 同主体 + 同事实指纹 + 未过期」的汇总行。
+    # 事实一变（候选变了、异常详情变了）指纹就不同，自然不命中；对话永不进缓存。
     def _cached(
         self, thread_id: str, digest: str, *, scenario: str
     ) -> dict[str, Any] | None:
@@ -758,6 +813,9 @@ class AgentService:
         )
 
     # ------------------------------------------------------ 员工「这单助手」
+    # ================================================================== §4.5
+    # 开流前置：顺序是「开关 → 急症/越界短路 → 额度 → 权限+订单事实 → 历史裁剪」。
+    # 为什么短路要排在额度前面：额度用尽时，「胸痛怎么办」也必须能拿到固定指引。
     def prepare_chat(
         self, user: User, order_id: int, question: str, history: list[dict[str, Any]]
     ) -> ChatPlan:
@@ -770,6 +828,7 @@ class AgentService:
         """
         if not settings.agent_enabled:
             raise AgentUnavailableError()
+        # 急症 / 越界问题在这里短路：不查额度、不取订单事实，直接给固定话术
         short = policies.chat_short_circuit(question)
         if short is None:
             self._ensure_available(
@@ -816,6 +875,8 @@ class AgentService:
             started=time.perf_counter(),
         )
 
+    # §4.5 非流式版本：与流式共用同一个 prepare_chat 前置与同一份 prompt/护栏，
+    # 差别只是「一次性返回」还是「逐帧返回」，供联调与不支持 SSE 的客户端。
     def chat(
         self, user: User, order_id: int, question: str, history: list[dict[str, Any]]
     ) -> ChatOut:
@@ -861,6 +922,8 @@ class AgentService:
         中途断开也要留审计（``client_closed``）：否则「只答了一半」在数据上
         会表现为成功，成本与可用率都会被高估。
         """
+        # 第一帧固定是 meta：带 trace_id / 意图 / 来源（rule|llm），
+        # 前端据此决定是否显示「AI 回答」标记，也方便排障时对照审计
         yield _sse(
             {
                 "type": "meta",
@@ -896,6 +959,8 @@ class AgentService:
                 answer = session.answer or "".join(emitted)
                 warnings = list(session.warnings)
                 model = self._runtime.model_name
+        # 客户端中途断开：不写 done 帧，但审计必须记下「答了一半」；
+        # 否则「只答一半」在数据上会表现成成功，成本和可用率都会被高估。
         except GeneratorExit:
             # 客户端断开：不写 done 帧，但审计要把已发出的字数记下来
             self._write_chat_summary(
@@ -930,6 +995,8 @@ class AgentService:
         )
         yield _sse(self._chat_done(plan, answer, warnings=warnings))
 
+    # done 帧：带最终文本 + 提示 + 剩余额度。前端用它校正流式拼接的尾部误差，
+    # 所以 delta 帧只是「显示用」，done 帧才是「以它为准」的结果。
     def _chat_done(
         self, plan: ChatPlan, answer: str, *, warnings: list[str]
     ) -> dict[str, Any]:
@@ -1003,7 +1070,9 @@ class AgentService:
             model=model,
         )
 
-    # ----------------------------------------------------------------- 审计
+    # ----------------------------------------------------------------- ⑤ 留痕
+    # 每条请求的汇总行：成功写 ok，失败写 failed + error_code。
+    # thread_id 同时是解释场景的缓存键（scenario:subject），payload.output 存最后一次合格结果。
     def _write_summary(
         self,
         trace_id: str,

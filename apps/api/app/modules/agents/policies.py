@@ -5,6 +5,23 @@
 - 同样一组规则在阶段七的对话里复用（回答同样不许给医疗建议）。
 """
 
+# ============================================================================
+# 【文档 §3 输出后置校验】—— prompt 之外的第二道闸
+#
+# 分工：prompts.py 负责「请模型别这样」，本文件负责「模型这样了也不让它出去」。
+# 本文件掉头就能背下的几关：
+#   scrub()                 脱敏：手机号 / 身份证 / 门牌
+#   hit_redline()           急症关键词 → 直接短路，完全不让模型参与
+#   guard_record_output()   §4.1 记录草稿：五段结构、字数、数字溯源、剔除医疗建议
+#   guard_prep_output()     §4.2 服务前提示：2-5 条、每条 ≤30 字
+#   guard_dispatch_output() §4.3 派单解释：staff_id 必须在候选内、data_gaps 原样保留
+#   guard_task_output()     §4.4 异常解释：动作白名单 + 数字可比对
+#   guard_chat_text()       §4.5 对话：数字比对、敏感片段截断、超长收尾
+#   ChatStreamGuard         §4.5 流式版：按块校验，半句被切就退到上一个安全标点
+#
+# 全部是纯函数、无 I/O，因此可以直接被评测脚本（scripts/agent_eval.py）复用。
+# ============================================================================
+
 from __future__ import annotations
 
 import hashlib
@@ -79,6 +96,8 @@ def scrub(text: str) -> str:
     return cleaned.strip()
 
 
+# §4.1 / §4.5 急症红线：命中关键词就完全不调模型，直接返回固定处置模板。
+# 「宁可给一段固定话术，也不让模型在急症场景自由发挥」——这是整条链路上最硬的规则。
 def hit_redline(text: str) -> bool:
     """是否命中急症关键词；宁可在少量正常描述上误判，也不能漏掉急症。"""
     return any(keyword in text for keyword in REDLINE_KEYWORDS)
@@ -118,6 +137,9 @@ def _drop_medical_advice(text: str) -> tuple[str, bool]:
     return "".join(kept).strip(), len(kept) != len(sentences)
 
 
+# §4.1 记录草稿的输出校验（在 record_draft 图的 parse 节点调用）：
+#   1) 必须是可解析的 JSON；2) 五个固定段落齐全；3) 总长 ≤600 字；
+#   4) 输出里的数字必须能在原文/事实里找到（防编造）；5) 剔除「建议停药/加量」类医疗句式。
 def guard_record_output(
     payload: dict[str, Any] | None, *, max_chars: int = 800
 ) -> tuple[str, list[str], list[str]]:
@@ -250,6 +272,11 @@ def _clean_list(
     return items, warnings
 
 
+# §4.3 派单解释的输出校验：
+#   1) staff_id 必须来自候选列表（模型不能凭空挑人）；
+#   2) summary / why / risks 里的数字必须能溯源；
+#   3) data_gaps 必须原样保留，一条都不能删。
+# 任一条不过 → 返回 {"staff_id": None}，service 会整单回退规则文案。
 def guard_dispatch_output(
     payload: dict[str, Any] | None,
     *,
@@ -499,6 +526,8 @@ def classify_chat_intent(question: str) -> str:
     return CHAT_INTENT_ORDER
 
 
+# §4.5 开流前的短路判定：急症 → 固定急救指引；越界（退款/改派/投诉）→ 固定转人工话术。
+# 短路发生在查额度、取订单事实之前，所以「额度用尽」不会挡掉急救指引。
 def chat_short_circuit(question: str) -> tuple[str, str] | None:
     """急症与越界问题由代码直接答，不让模型参与，也不消耗额度。"""
     if hit_redline(question):
@@ -520,6 +549,8 @@ def clean_internal_terms(text: str) -> str:
     return _INTERNAL_TERM_RE.sub("订单信息", _FACTS_WORD_RE.sub("订单信息里", text))
 
 
+# §4.5 历史裁剪：只带最近 6 轮、单条不超过 200 字（配置在 core/config.py）。
+# 两个目的：prompt 不膨胀（省钱、不被截断），历史里不会出现大段健康描述。
 def trim_chat_history(
     history: list[dict[str, Any]], *, max_messages: int, max_chars: int
 ) -> list[dict[str, str]]:
@@ -588,6 +619,8 @@ def _drop_spans(text: str) -> str:
         text = text[: match.start()] + tail[offset:]
 
 
+# §4.5 对话（非流式）的输出校验：
+# 数字比对 + 敏感片段截断 + 超长收尾 + 清理内部术语（facts / prompt / 字段这类词）。
 def guard_chat_text(
     text: str, *, facts_text: str, max_chars: int = CHAT_MAX_CHARS
 ) -> tuple[str, list[str]]:
@@ -613,6 +646,8 @@ def guard_chat_text(
     return answer, list(dict.fromkeys(warnings))
 
 
+# §4.5 流式版的同一套规则：按块喂（feed），攒够一个安全片段才吐。
+# 半句被切断时退到上一个安全标点（_safe_cut），保证前端看到的是完整句子。
 class ChatStreamGuard:
     """流式回答的增量过滤：整句判定，跨 chunk 的半句先攒着。
 

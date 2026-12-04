@@ -5,6 +5,20 @@
 ``AgentService`` 与路由不需要感知「这次是图还是生成器」。
 """
 
+# ============================================================================
+# 【文档 §3 ③ 编排层】
+#
+# 5 张图，4 张只走 graph.invoke()，对话额外提供流式会话：
+#   record_draft.py      §4.1  load →(急症)redline | draft → parse
+#   prep_brief.py        §4.2  load →(档案空)empty | brief → parse
+#   dispatch_suggest.py  §4.3  load →(无候选)empty | explain → parse
+#   task_explain.py      §4.4  load → explain → parse
+#   chat.py              §4.5  load → generate → guard（另含 ChatStreamSession）
+#
+# 为什么对话不硬套图：graph.invoke() 拿不到增量 token，单节点场景接自定义流
+# 要多一层协议；但 prompt 与护栏与图共用同一份，两条路径的输出口径一致。
+# ============================================================================
+
 from __future__ import annotations
 
 import time
@@ -67,6 +81,15 @@ class ChatResult:
     latency_ms: int = 0
 
 
+# ③ 编排层的唯一入口：service 只跟这里说话，不直接碰图。
+# 5 个方法对应 5 张图（见 scenarios/），返回值统一是 dataclass：
+#   record_draft     §4.1  RecordDraftResult
+#   prep_brief       §4.2  PrepBriefResult
+#   dispatch_suggest §4.3  DispatchSuggestResult
+#   task_explain     §4.4  TaskExplainResult
+#   chat             §4.5  ChatResult（非流式）
+#   chat_stream      §4.5  ChatStreamSession（流式，见下方注释）
+# 图的编译与 invoke 都在这层完成，service 拿到的只是结果，不感知「图还是生成器」。
 class AgentRuntime:
     def __init__(self, model: BaseChatModel | None = None) -> None:
         self._model = model or build_chat_model()

@@ -9,6 +9,17 @@
 原始档案不会离开本进程。
 """
 
+# ============================================================================
+# 【文档 §3 ④ 工具层】—— 图里唯一的取数入口
+#
+# 三条硬约束（也是最容易被面试追问的地方）：
+#   1. 只读：没有任何写方法，AI 不可能改订单
+#   2. 无 Session：图内节点拿不到数据库连接，结构上杜绝「在 prompt 里随手查库」
+#   3. 脱敏在这里做：手机号、门牌在进入模型前就抹掉，不依赖 prompt 提醒
+#
+# 本文件是「事实」的唯一来源；policies 做输出校验时，比对基准也是它返回的 facts。
+# ============================================================================
+
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -86,6 +97,11 @@ class AgentTools:
         self._orders = orders
         self._actor = actor
 
+    # §4.1 / §4.2 共用的事实入口。顺序不能反：
+    #   ① get_for_actor    越权 403 / 不存在 404
+    #   ② _ensure_status   状态不对 409（记录必须服务中，服务前提示允许已派单）
+    #   ③ _ensure_assigned 员工只能操作派给自己的单
+    # 先校验再组装，避免「先把数据读出来再报错」这种泄漏姿势。
     def order_facts(
         self, order_id: int, *, for_record: bool, photo_count: int = 0
     ) -> OrderFacts:
@@ -145,6 +161,8 @@ class AgentTools:
             emergency_available=bool(elder.emergency_phone or elder.emergency_name),
         )
 
+    # §4.3 的事实入口：候选直接来自规则引擎（与 /admin/orders/{id}/candidates 同源），
+    # 这里只做裁剪（前 5 名候选 + 前 5 位被排除者），不排序、不筛选、不改分。
     def dispatch_facts(self, order_id: int) -> dict[str, Any]:
         """派单解释用事实：订单摘要 + 规则候选（含理由/风险/数据缺口）。
 
@@ -192,6 +210,8 @@ class AgentTools:
         }
 
     # ------------------------------------------------------- 阶段七复用入口
+    # §4.5 的事实入口：只覆盖当前这一单；地址只给到「街道 + 社区」，
+    # 紧急联系人只给「有没有」不给出号码 —— 让模型引导员工去看订单详情。
     def chat_facts(self, order_id: int) -> dict[str, Any]:
         """「这单助手」的事实：与记录草稿同源，只覆盖当前这一单。
 

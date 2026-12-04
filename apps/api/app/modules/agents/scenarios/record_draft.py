@@ -39,6 +39,14 @@ def build_record_draft_graph(
     避免将来接 checkpointer 时把原文持久化。
     """
 
+    # 【§4.1 图结构】4 个节点，编译后是一个可 invoke 的对象：
+    #   START → load ─┬─(命中急症)→ redline ────────────→ END
+    #                 └─(正常)────→ draft → parse ──────→ END
+    #   load    取事实：工具层已完成权限校验与脱敏，图内不碰数据库
+    #   redline 急症短路：返回固定 120 指引，一次模型调用都不发生
+    #   draft   唯一的模型调用：拼 prompt，产出 JSON
+    #   parse   输出校验：结构 + 数字溯源 + 剔除医疗建议
+    # 注意：写操作全在图外，这张图只产文本，不写 service_records。
     def load(state: RecordState) -> RecordState:
         # 事实与权限校验都在工具层完成；图内拿到的是已脱敏的字典
         facts = tools.order_facts(order_id, for_record=True, photo_count=photo_count)
@@ -59,6 +67,7 @@ def build_record_draft_graph(
         messages = prompts.record_draft_messages(
             state["facts"], rough_notes, photo_count
         )
+        # ⑤ 模型层：整张图唯一一次真实调用（钱花在这一行），拿不到事实就绝不会走到这里
         response = model.invoke(messages, config={"callbacks": [callback]})
         return {"raw": response.content}
 
